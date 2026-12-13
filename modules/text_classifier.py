@@ -67,7 +67,14 @@ def masked_mean_pooling(
         ValueError: Если ``hidden_states`` не 3D, ``attention_mask`` не 2D
             или оси ``B``, ``L`` у них не совпадают.
     """
-    pass
+    if hidden_states.ndim != 3 or attention_mask.shape != hidden_states.shape[:2]:
+        raise ValueError(
+            f"Несогласованные формы скрытых состояний {tuple(hidden_states.shape)} "
+            f"и маски {tuple(attention_mask.shape)}"
+        )
+
+    mask = attention_mask.unsqueeze(-1).to(hidden_states.dtype)
+    return (hidden_states * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
 
 
 class TextClassifier(nn.Module):
@@ -162,7 +169,17 @@ class TextClassifier(nn.Module):
         Raises:
             ValueError: Если ``pooling`` не входит в ``_VALID_POOLING``.
         """
-        pass
+        super().__init__()
+        if pooling not in self._VALID_POOLING:
+            raise ValueError(f"Неизвестный способ агрегации: {pooling!r}")
+
+        self.encoder = TransformerEncoder(
+            vocab_size, d_model, num_heads, d_ff, num_layers, max_len, dropout, pad_idx
+        )
+        self.dropout = nn.Dropout(dropout)
+        self.head = nn.Linear(d_model, num_classes)
+        self.pooling = pooling
+        self.pad_idx = pad_idx
 
     def forward(
         self,
@@ -196,4 +213,11 @@ class TextClassifier(nn.Module):
         Returns:
             Логиты ``(batch_size, num_classes)``.
         """
-        pass
+        if attention_mask is None:
+            attention_mask = input_ids != self.pad_idx
+
+        hidden = self.encoder(input_ids, attention_mask)
+        pooled = (
+            hidden[:, 0] if self.pooling == "cls" else masked_mean_pooling(hidden, attention_mask)
+        )
+        return self.head(self.dropout(pooled))
